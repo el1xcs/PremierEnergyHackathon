@@ -1,14 +1,54 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, BarChart3, FileSpreadsheet, Map as MapIcon } from "lucide-react";
-import { fetchGrid, fetchHealth, fetchZones, runSimulation } from "./api";
+import { fetchGrid, fetchHealth, fetchZones, runSimulation, runSweep } from "./api";
 import { CascadeReplayPanel } from "./components/CascadeReplayPanel";
 import { ControlSidebar } from "./components/ControlSidebar";
 import { CsvScorerPanel } from "./components/CsvScorerPanel";
 import { GridMap } from "./components/GridMap";
 import { ResiliencePanel } from "./components/ResiliencePanel";
-import type { GridResponse, ScenarioName, SimulationResponse, ZonesGeoJSON } from "./types";
+import type {
+  CsvScoreResponse,
+  GridResponse,
+  MitigationName,
+  ScenarioName,
+  SimulationResponse,
+  SweepMode,
+  SweepResponse,
+  ZonesGeoJSON,
+} from "./types";
 
 type TabKey = "map" | "resilience" | "csv";
+
+const SWEEP_STORAGE_KEY = "moldova_grid_sweep_v1";
+const CSV_STORAGE_KEY = "moldova_grid_csv_v1";
+
+const DEFAULT_SWEEP_ESTIMATE_SEC: Record<SweepMode, number> = {
+  n1: 20,
+  n2_backbone: 32,
+  n1_and_n2_backbone: 52,
+  n2_all: 290,
+};
+
+function loadSessionJson<T>(key: string): T | null {
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveSessionJson(key: string, value: unknown): void {
+  try {
+    if (value === null) {
+      window.sessionStorage.removeItem(key);
+    } else {
+      window.sessionStorage.setItem(key, JSON.stringify(value));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function App() {
   const [tab, setTab] = useState<TabKey>("map");
@@ -36,7 +76,40 @@ export function App() {
   const [isSimulating, setIsSimulating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Persistent Resilience & Investments state (preserved across tab switches & reloads)
+  const [sweepMode, setSweepMode] = useState<SweepMode>("n1_and_n2_backbone");
+  const [sweepData, setSweepData] = useState<SweepResponse | null>(() =>
+    loadSessionJson<SweepResponse>(SWEEP_STORAGE_KEY)
+  );
+  const [sweepLoading, setSweepLoading] = useState(false);
+  const [sweepError, setSweepError] = useState<string | null>(null);
+  const [sweepStartedAt, setSweepStartedAt] = useState<number | null>(null);
+  const [sweepElapsedSec, setSweepElapsedSec] = useState<number>(0);
+  const [sweepExpectedSec, setSweepExpectedSec] = useState<number>(
+    DEFAULT_SWEEP_ESTIMATE_SEC.n1_and_n2_backbone
+  );
+  const [lastSweepDurationSec, setLastSweepDurationSec] = useState<number | null>(null);
+  const sweepEstimatesRef = useRef<Record<SweepMode, number>>({ ...DEFAULT_SWEEP_ESTIMATE_SEC });
+
+  // Persistent Judge CSV Scorer state (preserved across tab switches & reloads)
+  const [csvScenario, setCsvScenario] = useState<ScenarioName>("mgres_offline");
+  const [csvMitigation, setCsvMitigation] = useState<MitigationName>("baseline");
+  const [csvDuration, setCsvDuration] = useState<number>(4);
+  const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [csvResult, setCsvResult] = useState<CsvScoreResponse | null>(() =>
+    loadSessionJson<CsvScoreResponse>(CSV_STORAGE_KEY)
+  );
+
   const simRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    saveSessionJson(SWEEP_STORAGE_KEY, sweepData);
+  }, [sweepData]);
+
+  useEffect(() => {
+    saveSessionJson(CSV_STORAGE_KEY, csvResult);
+  }, [csvResult]);
 
   useEffect(() => {
     fetchHealth()
@@ -131,6 +204,42 @@ export function App() {
     }
   }, [executeSimulation, selectedOutages]);
 
+  useEffect(() => {
+    if (!sweepLoading || sweepStartedAt === null) return;
+    const interval = window.setInterval(() => {
+      setSweepElapsedSec((Date.now() - sweepStartedAt) / 1000);
+    }, 250);
+    return () => window.clearInterval(interval);
+  }, [sweepLoading, sweepStartedAt]);
+
+  const handleRunSweep = useCallback(async () => {
+    const startMs = Date.now();
+    setSweepStartedAt(startMs);
+    setSweepElapsedSec(0);
+    setSweepExpectedSec(sweepEstimatesRef.current[sweepMode] ?? 52);
+    setSweepLoading(true);
+    setSweepError(null);
+    try {
+      const res = await runSweep({
+        scenario,
+        mode: sweepMode,
+        duration_hours: durationHours,
+        workers: 4,
+      });
+      const elapsed = (Date.now() - startMs) / 1000;
+      setLastSweepDurationSec(elapsed);
+      if (elapsed > 2.5) {
+        sweepEstimatesRef.current[sweepMode] = Math.round(elapsed);
+      }
+      setSweepData(res);
+    } catch (err) {
+      setSweepError(err instanceof Error ? err.message : "Failed to run sweep");
+    } finally {
+      setSweepLoading(false);
+      setSweepStartedAt(null);
+    }
+  }, [scenario, sweepMode, durationHours]);
+
   const handleToggleOutage = useCallback((name: string) => {
     setSelectedOutages((prev) =>
       prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name]
@@ -201,6 +310,9 @@ export function App() {
                 }`}
               >
                 <BarChart3 className="h-3.5 w-3.5" /> Resilience &amp; Investments
+                {sweepData && tab !== "resilience" && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="Saved results ready" />
+                )}
               </button>
               <button
                 type="button"
@@ -212,6 +324,9 @@ export function App() {
                 }`}
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" /> Judge CSV Scorer
+                {csvResult && tab !== "csv" && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" title="Saved results ready" />
+                )}
               </button>
             </nav>
 
@@ -305,14 +420,39 @@ export function App() {
           <ResiliencePanel
             scenario={scenario}
             durationHours={durationHours}
+            mode={sweepMode}
+            onModeChange={setSweepMode}
+            data={sweepData}
+            loading={sweepLoading}
+            error={sweepError}
+            elapsedSec={sweepElapsedSec}
+            expectedSec={sweepExpectedSec}
+            lastDurationSec={lastSweepDurationSec}
+            onRunSweep={() => void handleRunSweep()}
+            onClearData={() => {
+              setSweepData(null);
+              setLastSweepDurationSec(null);
+            }}
             onInspectContingency={handleInspectContingency}
           />
         )}
 
         {tab === "csv" && (
           <CsvScorerPanel
-            defaultScenario={scenario}
-            defaultDuration={durationHours}
+            scenario={csvScenario}
+            onScenarioChange={setCsvScenario}
+            mitigation={csvMitigation}
+            onMitigationChange={setCsvMitigation}
+            duration={csvDuration}
+            onDurationChange={setCsvDuration}
+            file={csvFile}
+            fileName={csvFileName}
+            onFileSelect={(nextFile) => {
+              setCsvFile(nextFile);
+              setCsvFileName(nextFile ? nextFile.name : null);
+            }}
+            result={csvResult}
+            onResultChange={setCsvResult}
             onInspectContingency={handleInspectContingency}
           />
         )}

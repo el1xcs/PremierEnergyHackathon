@@ -4,8 +4,17 @@ import { scoreCsvUpload } from "../api";
 import type { CsvScoreResponse, MitigationName, ScenarioName } from "../types";
 
 interface CsvScorerPanelProps {
-  defaultScenario: ScenarioName;
-  defaultDuration: number;
+  scenario: ScenarioName;
+  onScenarioChange: (s: ScenarioName) => void;
+  mitigation: MitigationName;
+  onMitigationChange: (m: MitigationName) => void;
+  duration: number;
+  onDurationChange: (h: number) => void;
+  file: File | null;
+  fileName: string | null;
+  onFileSelect: (f: File | null) => void;
+  result: CsvScoreResponse | null;
+  onResultChange: (r: CsvScoreResponse | null) => void;
   onInspectContingency: (elements: string[]) => void;
 }
 
@@ -30,18 +39,22 @@ C17_SOUTH_330_AND_110,L_VULCANESTI_MGRES_330,L_COMRAT_CIMISLIA_110
 C18_DUBASARI_ISOLATION,L_ORHEI_DUBASARI_110,L_DUBASARI_CHISINAU_110`;
 
 export function CsvScorerPanel({
-  defaultScenario,
-  defaultDuration,
+  scenario,
+  onScenarioChange,
+  mitigation,
+  onMitigationChange,
+  duration,
+  onDurationChange,
+  file,
+  fileName,
+  onFileSelect,
+  result,
+  onResultChange,
   onInspectContingency,
 }: CsvScorerPanelProps) {
-  const [scenario, setScenario] = useState<ScenarioName>(defaultScenario);
-  const [mitigation, setMitigation] = useState<MitigationName>("baseline");
-  const [duration, setDuration] = useState<number>(defaultDuration);
-  const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<CsvScoreResponse | null>(null);
 
   async function scoreFile(targetFile: File) {
     setLoading(true);
@@ -53,7 +66,7 @@ export function CsvScorerPanel({
         mitigation,
         duration_hours: duration,
       });
-      setResult(res);
+      onResultChange(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to score CSV");
     } finally {
@@ -66,13 +79,13 @@ export function CsvScorerPanel({
     setDragging(false);
     const dropped = e.dataTransfer.files?.[0];
     if (dropped) {
-      setFile(dropped);
+      onFileSelect(dropped);
     }
   }
 
   function handleRunBuiltInSample() {
     const sampleFile = new File([SAMPLE_N2_CSV], "sample_n2.csv", { type: "text/csv" });
-    setFile(sampleFile);
+    onFileSelect(sampleFile);
     void scoreFile(sampleFile);
   }
 
@@ -174,18 +187,18 @@ export function CsvScorerPanel({
             }`}
           >
             <Upload className="h-4 w-4 shrink-0 text-[#FEBD69]" />
-            <span className="truncate">{file ? file.name : "Drop or browse N-2 CSV..."}</span>
+            <span className="truncate">{fileName ?? "Drop or browse N-2 CSV..."}</span>
             <input
               type="file"
               accept=".csv,text/csv"
               className="hidden"
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+              onChange={(e) => onFileSelect(e.target.files?.[0] ?? null)}
             />
           </label>
 
           <select
             value={scenario}
-            onChange={(e) => setScenario(e.target.value as ScenarioName)}
+            onChange={(e) => onScenarioChange(e.target.value as ScenarioName)}
             className="rounded-lg border border-[#37475A] bg-[#131A22] px-3 py-2 text-xs text-gray-100"
           >
             <option value="mgres_offline">MGRES Offline</option>
@@ -195,7 +208,7 @@ export function CsvScorerPanel({
 
           <select
             value={mitigation}
-            onChange={(e) => setMitigation(e.target.value as MitigationName)}
+            onChange={(e) => onMitigationChange(e.target.value as MitigationName)}
             className="rounded-lg border border-[#37475A] bg-[#131A22] px-3 py-2 text-xs text-gray-100"
           >
             <option value="baseline">Baseline (No New Investments)</option>
@@ -212,7 +225,7 @@ export function CsvScorerPanel({
               min={1}
               max={24}
               value={duration}
-              onChange={(e) => setDuration(Number(e.target.value) || 4)}
+              onChange={(e) => onDurationChange(Number(e.target.value) || 4)}
               className="w-20 rounded-lg border border-[#37475A] bg-[#131A22] px-2.5 py-2 font-mono text-xs text-gray-100"
               title="Duration (hours)"
             />

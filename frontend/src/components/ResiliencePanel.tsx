@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { ArrowUpRight, Award, Loader2, Play, TrendingDown } from "lucide-react";
+import { useMemo } from "react";
+import { ArrowUpRight, Award, Clock, Loader2, Play, RotateCcw, TrendingDown } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -13,12 +13,21 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { runSweep } from "../api";
 import type { ScenarioName, SweepMode, SweepResponse } from "../types";
 
 interface ResiliencePanelProps {
   scenario: ScenarioName;
   durationHours: number;
+  mode: SweepMode;
+  onModeChange: (m: SweepMode) => void;
+  data: SweepResponse | null;
+  loading: boolean;
+  error: string | null;
+  elapsedSec: number;
+  expectedSec: number;
+  lastDurationSec: number | null;
+  onRunSweep: () => void;
+  onClearData: () => void;
   onInspectContingency: (elements: string[]) => void;
 }
 
@@ -30,29 +39,36 @@ const SERIES_COLORS: Record<string, string> = {
   vc_plus_bess: "#e2e8f0",
 };
 
+const SWEEP_STAGES = [
+  "1/5 Baseline (No New Investments)",
+  "2/5 + 400 kV Vulcănești–Chișinău",
+  "3/5 + 60 MWh BESS (Rădeni)",
+  "4/5 + 400 kV Bălți–Suceava",
+  "5/5 Combined Portfolio & Resilience Deltas",
+];
+
+function formatDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${mins}:${rem.toString().padStart(2, "0")}`;
+}
+
 export function ResiliencePanel({
   scenario,
   durationHours,
+  mode,
+  onModeChange,
+  data,
+  loading,
+  error,
+  elapsedSec,
+  expectedSec,
+  lastDurationSec,
+  onRunSweep,
+  onClearData,
   onInspectContingency,
 }: ResiliencePanelProps) {
-  const [mode, setMode] = useState<SweepMode>("n1_and_n2_backbone");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<SweepResponse | null>(null);
-
-  async function handleRunSweep() {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await runSweep({ scenario, mode, duration_hours: durationHours, workers: 4 });
-      setData(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to run sweep");
-    } finally {
-      setLoading(false);
-    }
-  }
-
   const chartData = useMemo(() => {
     if (!data) return [];
     const keys = Object.keys(data.summaries);
@@ -83,14 +99,34 @@ export function ResiliencePanel({
     }));
   }, [data]);
 
+  const isStaleConfig =
+    data !== null &&
+    (data.scenario !== scenario || data.mode !== mode || data.duration_hours !== durationHours);
+
+  const safeExpected = Math.max(1, expectedSec);
+  const progressPct = Math.min(96, Math.round((elapsedSec / safeExpected) * 100));
+  const remainingSec = Math.max(0, safeExpected - elapsedSec);
+  const stageIdx = Math.min(
+    SWEEP_STAGES.length - 1,
+    Math.floor((Math.min(elapsedSec, safeExpected * 0.99) / safeExpected) * SWEEP_STAGES.length)
+  );
+
   return (
     <div className="space-y-4">
       {/* Controls Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#37475A] bg-[#232F3E] p-4 shadow-xl">
         <div>
-          <h2 className="text-sm font-semibold text-white">
-            Resilience Exceedance Curves &amp; Investment Delta Analysis
-          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-white">
+              Resilience Exceedance Curves &amp; Investment Delta Analysis
+            </h2>
+            {!loading && data && lastDurationSec !== null && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#131A22] px-2 py-0.5 font-mono text-[10px] text-emerald-300 ring-1 ring-[#37475A]">
+                <Clock className="h-3 w-3" />
+                Generated in {lastDurationSec.toFixed(1)}s
+              </span>
+            )}
+          </div>
           <p className="text-xs text-slate-300">
             Compares identical N-1 / N-2 catalogs across Baseline, 400 kV Vulcănești–Chișinău, 60 MWh BESS,
             and 400 kV Bălți–Suceava under <span className="font-mono text-[#FEBD69]">{scenario}</span>.
@@ -100,29 +136,84 @@ export function ResiliencePanel({
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={mode}
-            onChange={(e) => setMode(e.target.value as SweepMode)}
+            onChange={(e) => onModeChange(e.target.value as SweepMode)}
             className="rounded-lg border border-[#37475A] bg-[#131A22] px-3 py-2 text-xs text-gray-100 focus:border-[#FEBD69] focus:outline-none"
           >
-            <option value="n1">N-1 All Lines &amp; Trafos (~50 scenarios, fast)</option>
-            <option value="n1_and_n2_backbone">N-1 + N-2 Backbone (128 scenarios)</option>
-            <option value="n2_all">N-2 All Line Pairs (780 scenarios)</option>
+            <option value="n1">N-1 All Lines &amp; Trafos (~50 scenarios · ~20s)</option>
+            <option value="n1_and_n2_backbone">N-1 + N-2 Backbone (128 scenarios · ~50s)</option>
+            <option value="n2_all">N-2 All Line Pairs (780 scenarios · ~4–5 min)</option>
           </select>
           <button
             type="button"
-            onClick={handleRunSweep}
+            onClick={onRunSweep}
             disabled={loading}
             className="flex items-center gap-2 rounded-lg bg-[#FEBD69] px-4 py-2 text-xs font-bold text-[#131A22] shadow-lg transition hover:bg-[#ffc982] disabled:opacity-60"
           >
             {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
-            {loading ? "Computing Sweeps..." : "Run Investment Comparison"}
+            {loading ? "Computing Sweeps..." : data ? "Re-run Comparison" : "Run Investment Comparison"}
           </button>
+          {data && !loading && (
+            <button
+              type="button"
+              onClick={onClearData}
+              title="Clear saved sweep results"
+              className="flex items-center gap-1 rounded-lg border border-[#37475A] bg-[#131A22] px-2.5 py-2 text-xs text-slate-300 hover:bg-[#37475A] hover:text-white"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
+      {/* Live Elapsed & ETA Progress Card */}
       {loading && (
-        <div className="flex items-center gap-3 rounded-xl border border-[#FEBD69]/40 bg-[#232F3E] px-4 py-3 text-xs text-[#FEBD69]">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Running DC-flow cascade sweeps across 5 investment configurations (results are cached after the first run)...
+        <div className="space-y-2.5 rounded-xl border border-[#FEBD69]/50 bg-[#232F3E] p-4 shadow-xl">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-semibold text-white">
+              <Loader2 className="h-4 w-4 animate-spin text-[#FEBD69]" />
+              <span>Evaluating {SWEEP_STAGES[stageIdx]}</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 font-mono text-[11px]">
+              <span className="text-slate-300">
+                Elapsed: <strong className="text-white">{formatDuration(elapsedSec)}</strong>
+              </span>
+              <span className="text-slate-300">
+                Expected: <strong className="text-[#FEBD69]">~{formatDuration(safeExpected)}</strong>
+              </span>
+              <span className="text-emerald-300">
+                {remainingSec > 1 ? `~${formatDuration(remainingSec)} remaining` : "Finalizing results..."}
+              </span>
+            </div>
+          </div>
+
+          <div className="h-2 w-full overflow-hidden rounded-full bg-[#131A22]">
+            <div
+              className="h-full rounded-full bg-[#FEBD69] transition-all duration-300"
+              style={{ width: `${Math.max(4, progressPct)}%` }}
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-400">
+            <span>You can switch to the Live Cascade Map tab — generation continues and saves automatically.</span>
+            <span className="font-mono text-[#FEBD69]">{progressPct}%</span>
+          </div>
+        </div>
+      )}
+
+      {isStaleConfig && !loading && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FEBD69]/40 bg-[#232F3E] px-4 py-2.5 text-xs text-slate-200">
+          <span>
+            Showing saved results for{" "}
+            <strong className="font-mono text-[#FEBD69]">
+              {data.scenario} · {data.mode} · {data.duration_hours}h
+            </strong>
+            . Click <strong>Re-run Comparison</strong> to refresh for{" "}
+            <span className="font-mono text-white">
+              {scenario} · {mode} · {durationHours}h
+            </span>
+            .
+          </span>
         </div>
       )}
 
